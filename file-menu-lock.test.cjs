@@ -1,0 +1,10 @@
+const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright'),assert=require('node:assert/strict'),path=require('node:path');
+(async()=>{const browser=await chromium.launch({channel:'msedge',headless:true});try{for(const app of [false,true]){
+const page=await browser.newPage();await page.addInitScript(app=>localStorage.setItem(app?'schema-dock.workspace.pwa.v1':'schema-dock.workspace.v1',JSON.stringify({examplesVersion:2,schemas:{},data:[{id:'one',name:'one.json',schema:null,value:{a:1}},{id:'two',name:'two.json',schema:null,value:{b:2}}],activeData:'one',mode:'data'})),app);
+await page.goto('file:///'+path.join(__dirname,'index.html').replace(/\\/g,'/')+(app?'?app=1':''));await page.waitForFunction(()=>window.WorkspaceFiles);await page.evaluate(()=>WorkspaceFiles.ready);
+await page.evaluate(()=>{window.openPending=WorkspaceFiles.openHandles([{name:'stuck.json',queryPermission:async()=> 'granted',getFile:()=>new Promise(resolve=>window.lateRead=resolve)}]);});
+await page.waitForFunction(()=>document.querySelector('#save-file').textContent==='Opening…');assert.ok(await page.locator('#file-save').isDisabled());await page.locator('[data-json="two"]').click();assert.ok(await page.locator('#file-save').isDisabled());
+await page.evaluate(()=>openPending);assert.equal(await page.locator('#file-save').isDisabled(),false);assert.equal(await page.locator('#file-close').isDisabled(),false);assert.match(await page.locator('#toast').innerText(),/timed out/);
+await page.evaluate(async()=>{lateRead(new File(['{}'],'stuck.json'));await new Promise(r=>setTimeout(r,100));});assert.deepEqual(await page.evaluate(()=>state.data.map(d=>d.value)),[{a:1},{b:2}]);
+await page.evaluate(()=>WorkspaceFiles.openHandles([new File(['{"ok":true}'],'good.json')]));assert.equal(await page.evaluate(()=>state.data.length),3);assert.equal(await page.locator('#file-save').isDisabled(),false);await page.close();
+}console.log('File menu recovery passed: stalled read reproduces lock, timeout restores commands, late read cannot import, next open succeeds in browser/PWA.');}finally{await browser.close();}})().catch(e=>{console.error(e);process.exitCode=1;});

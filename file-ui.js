@@ -1,11 +1,17 @@
 /* Local file handles are kept in IndexedDB; undo/workspace JSON stores IDs only. */
 (()=>{
   'use strict';
+  const blockedWrites=new Set();let saveStage='',saveFailed=false;
   const records=new Map();let dbPromise,busySave=false,busyOpen=false,dependencyFolder=null,openQueue=Promise.resolve(),saveFinished=Promise.resolve(),finishSave=()=>{};
+  // Bound individual reads, never an entire import: a timed-out read cannot
+  // resume later and change the workspace after its lock has been released.
+  async function readWait(promise,label,timeout=15000){
+    let timer;try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Object.assign(Error(label+' timed out. Retry the operation.'),{name:'FileReadTimeout'})),timeout);})]);}finally{clearTimeout(timer);}
+  }
   const keyCurrent=()=>state.mode==='schema'?'schema:'+state.activeSchema:'data:'+state.activeData;
   const current=()=>state.mode==='schema'?(C.own(state.schemas,state.activeSchema)?{key:keyCurrent(),name:state.activeSchema,value:state.schemas[state.activeSchema],kind:'schema',fileId:state.schemaFiles?.[state.activeSchema]}:null):activeData()?{...activeData(),key:keyCurrent(),kind:'data'}:null;
-  function db(){return dbPromise||=(new Promise((resolve,reject)=>{const r=indexedDB.open('schema-dock-files',1);r.onupgradeneeded=()=>r.result.createObjectStore('recent',{keyPath:'id'});r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);}));}
-  async function store(record){records.set(record.id,record);try{const database=await db();await new Promise((resolve,reject)=>{const tx=database.transaction('recent','readwrite');tx.objectStore('recent').put(record);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);});}catch{notify('Recent-file storage unavailable. Your file can still be saved.');}}
+  function db(){return dbPromise||=readWait(new Promise((resolve,reject)=>{const r=indexedDB.open('schema-dock-files',1);r.onupgradeneeded=()=>r.result.createObjectStore('recent',{keyPath:'id'});r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);r.onblocked=()=>reject(Error('Local file history is blocked by another app window.'));}),'Opening local file history');}
+  async function store(record){records.set(record.id,record);try{const database=await db();await readWait(new Promise((resolve,reject)=>{const tx=database.transaction('recent','readwrite');tx.objectStore('recent').put(record);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);}), 'Updating local file history');}catch{notify('Recent-file storage unavailable. Your file can still be saved.');}}
   async function loadRecords(){try{const database=await db();const list=await new Promise((resolve,reject)=>{const r=database.transaction('recent').objectStore('recent').getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});for(const r of list)if(r.kind==='directory')dependencyFolder=r;else records.set(r.id,r);}catch{}updateFiles();}
   function recordFor(doc){return doc?.fileId?records.get(doc.fileId):null;}
   function serialized(value){return JSON.stringify(value,null,2)+'\n';}
@@ -13,9 +19,29 @@
   function documentForSchema(name){return {key:'schema:'+name,name,kind:'schema',value:state.schemas[name],fileId:state.schemaFiles?.[name]};}
   function documentForData(d){return {...d,key:'data:'+d.id,kind:'data'};}
   const fileMenu=document.createElement('details');fileMenu.id='file-menu';
-  fileMenu.innerHTML=`<summary>File</summary><div class="file-menu-panel"><button id="file-open">Open JSON… <small>Ctrl+O</small></button><button id="file-new">New JSON file</button><button id="file-save">Save <small>Ctrl+S</small></button><button id="file-save-as">Save As… <small>Ctrl+Shift+S</small></button><button id="file-associate">Choose / remove schema…</button><button id="file-kind">Change document kind…</button><button id="file-close">Close current file</button>${APP_MODE?'<button id="file-reload">Reload from disk</button><button id="file-reload-all">Reload all from disk</button><button id="file-dependency-folder">Choose dependency folder…</button><p id="dependency-folder-status" class="hint"></p><label for="recent-files">Recent files</label><select id="recent-files"><option value="">Open recent file…</option></select><button id="clear-recents">Clear recent list</button>':''}</div>`;
+  fileMenu.innerHTML=`<summary>File</summary><div class="file-menu-panel"><button id="file-open">Open JSON… <small>Ctrl+O</small></button><button id="file-new">New JSON file</button><button id="file-save">Save <small>Ctrl+S</small></button><button id="file-save-as">Save As… <small>Ctrl+Shift+S</small></button><button id="file-recovery">Download recovery copy</button><button id="file-associate">Choose / remove schema…</button><button id="file-kind">Change document kind…</button><button id="file-close">Close current file</button>${APP_MODE?'<button id="file-reload">Reload from disk</button><button id="file-reload-all">Reload all from disk</button><button id="file-dependency-folder">Choose dependency folder…</button><p id="dependency-folder-status" class="hint"></p><label for="recent-files">Recent files</label><select id="recent-files"><option value="">Open recent file…</option></select><button id="clear-recents">Clear recent list</button>':''}</div>`;
   $('header').insertBefore(fileMenu,$('.mode-switch'));
   const saveButton=document.createElement('button');saveButton.id='save-file';saveButton.textContent='Save';$('#export').before(saveButton);
+  const recoveryButton=document.createElement('button');recoveryButton.id='save-recovery';recoveryButton.textContent='Download recovery copy';
+  const editorRecovery=recoveryButton.cloneNode(true);editorRecovery.id='editor-save-recovery';$('#editor-json').before(editorRecovery);
+  const saveStatus=document.createElement('div');saveStatus.id='save-operation';saveStatus.hidden=true;const saveStatusLabel=document.createElement('span');saveStatusLabel.id='save-progress-label';saveStatus.append(saveStatusLabel,recoveryButton);$('main').prepend(saveStatus);
+  function stage(label){saveStage=label;updateFiles();}
+  function recoveryDownload(){
+    const focused=document.activeElement;if(['INPUT','TEXTAREA','SELECT'].includes(focused?.tagName))focused.blur();
+    const doc=current();if(!doc)return;const text=doc.rawText!==undefined?doc.rawText:serialized(doc.value),name=doc.name.replace(/\.json$/i,'')+'.recovery.json';
+    const url=URL.createObjectURL(new Blob([text],{type:'application/json'})),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);fileMenu.open=false;notify('Downloaded recovery copy of '+doc.name+'.');
+  }
+  recoveryButton.onclick=editorRecovery.onclick=$('#file-recovery').onclick=recoveryDownload;
+  async function writeStep(handle,promise,label,cleanup){
+    try{return await readWait(promise,label,60000);}catch(error){
+      if(error.name==='FileReadTimeout'){
+        const token={handle};blockedWrites.add(token);
+        Promise.resolve(promise).then(value=>cleanup(value),()=>cleanup()).catch(()=>{}).finally(()=>blockedWrites.delete(token));
+        throw Error(label+' timed out. The destination may still be busy; its save status is uncertain. Download a recovery copy or Save As to a different file.');
+      }
+      throw error;
+    }
+  }
   const assoc=document.createElement('button');assoc.id='choose-schema';assoc.textContent='Choose schema';$('#json-view').before(assoc);
   const fallback=document.createElement('input');fallback.type='file';fallback.accept='.json,application/json';fallback.multiple=true;fallback.hidden=true;document.body.append(fallback);
   async function openPicker(){fileMenu.open=false;try{if(window.showOpenFilePicker){const handles=await showOpenFilePicker({multiple:true,types:[{description:'JSON documents and schemas',accept:{'application/json':['.json']}}]});await enqueue(handles);}else fallback.click();}catch(e){if(e.name!=='AbortError')notify('Open failed: '+e.message);}}
@@ -26,7 +52,7 @@
     $('#json-list').innerHTML=free.length?free.map(d=>`<button class="file-item ${state.mode==='data'&&state.activeData===d.id?'active':''}" data-json="${h(d.id)}">{ } ${h(d.name)}<small>${d.rawText!==undefined?'JSON syntax needs correction':'No schema'}</small></button>`).join(''):'<p class="hint" style="padding:0 10px">Open or create any JSON document.</p>';
     $$('[data-json]').forEach(b=>b.onclick=()=>activateData(b.dataset.json));
     for(const b of $$('[data-file]'))mark(b,documentForSchema(b.dataset.file));for(const b of $$('[data-data],[data-json]')){const d=state.data.find(d=>d.id===(b.dataset.data||b.dataset.json));if(d)mark(b,documentForData(d));}
-    const doc=current();saveButton.disabled=busySave||busyOpen||!doc;saveButton.textContent=busySave?'Saving…':'Save';$('#file-save').disabled=busySave||busyOpen||!doc;$('#file-save-as').disabled=busySave||busyOpen||!doc;$('#file-close').disabled=busySave||busyOpen||!doc;$('#file-kind').disabled=busySave||busyOpen||!doc;
+    const doc=current();recoveryButton.hidden=editorRecovery.hidden=!(busySave||busyOpen||saveFailed);recoveryButton.disabled=editorRecovery.disabled=$('#file-recovery').disabled=!doc;saveStatus.hidden=!(busySave||busyOpen||saveFailed);saveStatusLabel.textContent=busyOpen&&!busySave?'Opening file…':(busySave?'Saving: ':'Save problem: ')+saveStage;saveButton.title=busySave?saveStage:'Save current file';saveButton.disabled=busySave||busyOpen||!doc;saveButton.textContent=busySave?'Saving…':busyOpen?'Opening…':'Save';$('#file-save').disabled=busySave||busyOpen||!doc;$('#file-save-as').disabled=busySave||busyOpen||!doc;$('#file-close').disabled=busySave||busyOpen||!doc;$('#file-kind').disabled=busySave||busyOpen||!doc;
     if(APP_MODE){$('#export').textContent='↓ Export…';$('#export').disabled=busySave||busyOpen||!doc;$('#export').title='Choose a destination. Future Ctrl+S saves to the exported file.';$('#file-reload').disabled=busySave||busyOpen||!recordFor(doc);$('#file-reload-all').disabled=busySave||busyOpen||![...Object.values(state.schemaFiles||{}),...state.data.map(d=>d.fileId)].some(id=>records.has(id));$('#file-dependency-folder').disabled=busySave||busyOpen||!window.showDirectoryPicker;$('#dependency-folder-status').textContent=dependencyFolder?'Dependency folder: '+dependencyFolder.name:'Grant folder access to find neighboring schemas.';}
     $('#file-associate').disabled=state.mode!=='data'||!activeData()||activeData().rawText!==undefined;assoc.hidden=state.mode!=='data'||!activeData();assoc.textContent=activeData()?.schema?'Change schema':'Choose schema';
     const r=recordFor(doc);$('#save-state').textContent=doc?(dirty(doc)?'● Unsaved file · draft in this '+(APP_MODE?'app':'browser'):r?'✓ Saved to '+r.name:'Draft in this browser'):(APP_MODE?'Installed workspace':'Browser workspace');
@@ -34,29 +60,32 @@
     document.title=(doc?(dirty(doc)?'● ':'')+doc.name+' · ':'')+'Schema Dock';
     if(APP_MODE){const sel=$('#recent-files'),old=sel.value;sel.innerHTML='<option value="">Open recent file…</option>'+[...records.values()].filter(r=>!r.hideRecent).sort((a,b)=>b.lastOpened-a.lastOpened).map(r=>`<option value="${h(r.id)}">${h(r.name)} · ${r.kind==='schema'?'schema':r.schema?'data':'JSON'}</option>`).join('');if(records.has(old))sel.value=old;}
   }
-  function mark(button,doc){button.querySelector('.dirty-dot')?.remove();button.classList.toggle('file-dirty',dirty(doc));if(dirty(doc)){const dot=document.createElement('span');dot.className='dirty-dot';dot.textContent='●';dot.title='Changes not saved to a file';button.append(dot);}}
+  function mark(button,doc){button.querySelector('.dirty-dot')?.remove();button.classList.toggle('file-dirty',dirty(doc));if(dirty(doc)){const dot=document.createElement('span');dot.className='dirty-dot';dot.textContent='●';dot.title='Changes not saved to a file';button.append(dot);}
+    let row=button.parentElement;if(!row.classList.contains('sidebar-file-row')){row=document.createElement('div');row.className='sidebar-file-row';button.before(row);row.append(button);const close=document.createElement('button');close.className='sidebar-file-close';close.textContent='×';row.append(close);}
+    const close=row.querySelector('.sidebar-file-close');close.setAttribute('aria-label','Close '+doc.name);close.title='Close '+doc.name;close.disabled=busySave||busyOpen;close.onclick=e=>{e.stopPropagation();closeDocument(doc);};
+  }
   function activateData(id){state.activeData=id;state.mode='data';const d=activeData();if(d?.schema)state.activeSchema=d.schema;$('#search').value='';persist();render();}
   function activateSchema(name){state.activeSchema=name;state.mode='schema';$('#search').value='';persist();render();}
   function ask(title,html,setup){return new Promise(resolve=>{openSmall(title,html);let answered=false;const finish=v=>{if(answered)return;answered=true;$('#small-dialog').removeEventListener('close',cancel);closeSmall();resolve(v);};const cancel=()=>{if($('#small-dialog').open)return;if(!answered){answered=true;$('#small-dialog').removeEventListener('close',cancel);resolve(null);}};$('#small-dialog').addEventListener('close',cancel);setup(finish);});}
   function confirm(title,message){return ask(title,`<p class="warning">${h(message)}</p><div class="modal-actions"><button id="file-no">Cancel</button><button id="file-yes" class="primary">Continue</button></div>`,done=>{$('#file-no').onclick=()=>done(false);$('#file-yes').onclick=()=>done(true);});}
-  async function sameRecord(handle){if(typeof handle.getFile!=='function')return null;for(const r of records.values())try{if(await handle.isSameEntry(r.handle))return r;}catch{}return null;}
+  async function sameRecord(handle){if(typeof handle.getFile!=='function')return null;for(const r of records.values())try{if(await readWait(handle.isSameEntry(r.handle),'Checking file identity'))return r;}catch(e){if(e.name==='FileReadTimeout')throw e;}return null;}
   function opened(record){
     if(!record)return null;const name=Object.keys(state.schemaFiles||{}).find(n=>state.schemaFiles[n]===record.id);
     if(name)return documentForSchema(name);const d=state.data.find(d=>d.fileId===record.id);return d?documentForData(d):null;
   }
   async function readEntry(input){
     const handle=typeof input.getFile==='function'?input:null;
-    if(handle&&await handle.queryPermission({mode:'read'})!=='granted'){
+    if(handle&&await readWait(handle.queryPermission({mode:'read'}),'Checking read permission')!=='granted'){
       if(!navigator.userActivation.isActive||await handle.requestPermission({mode:'read'})!=='granted')throw Error('Read permission is needed. Open this file from the File menu to grant access again.');
     }
-    const file=handle?await handle.getFile():input,text=await file.text();let value,error;
+    const file=handle?await readWait(handle.getFile(),'Reading '+(input.name||'file')):input,text=await readWait(file.text(),'Reading '+file.name);let value,error;
     try{value=DocumentTools.parse(text);}catch(e){error=e.message;value=null;}
     const record=handle?await sameRecord(handle):null,doc=opened(record);
     return {handle,name:file.name,text,value,error,record,requested:true,kind:doc?.kind==='schema'||record?.kind==='schema'?'schema':error?'json':DocumentTools.classify(file.name,value)};
   }
   async function parentDirectory(handle){
     if(!handle||!dependencyFolder)return null;
-    try{const root=dependencyFolder.handle;if(await root.queryPermission({mode:'read'})!=='granted')return null;const path=await root.resolve(handle);if(!path?.length)return null;let dir=root;for(const part of path.slice(0,-1))dir=await dir.getDirectoryHandle(part);return dir;}catch{return null;}
+    try{const root=dependencyFolder.handle;if(await readWait(root.queryPermission({mode:'read'}),'Checking folder permission')!=='granted')return null;const path=await readWait(root.resolve(handle),'Locating dependency folder');if(!path?.length)return null;let dir=root;for(const part of path.slice(0,-1))dir=await readWait(dir.getDirectoryHandle(part),'Reading dependency folder');return dir;}catch(e){if(e.name==='FileReadTimeout')throw e;return null;}
   }
   async function discover(entries){
     for(let i=0;i<entries.length;i++){
@@ -67,14 +96,14 @@
       const dir=await parentDirectory(e.handle);
       for(const name of [...new Set(names)]){
         let dependency=entries.find(x=>x.kind==='schema'&&x.name===name),handle;
-        if(dir){try{handle=await dir.getFileHandle(name);}catch(error){if(error.name!=='NotFoundError')notify('Cannot read dependency '+name+': '+error.message);}}
+        if(dir){try{handle=await readWait(dir.getFileHandle(name),'Finding '+name);}catch(error){if(error.name==='FileReadTimeout')throw error;if(error.name!=='NotFoundError')notify('Cannot read dependency '+name+': '+error.message);}}
         if(!handle&&dir){if(e.kind!=='schema'&&C.own(state.schemas,name)){e.schemaHint=name;break;}continue;}
         if(!handle&&dependency){if(e.kind!=='schema'){e.schemaHint=name;break;}continue;}
         if(!handle&&(e.kind==='schema'||e.record?.schema||DocumentTools.referenceFilename(e.value?.$schema))){const matches=[...records.values()].filter(r=>r.kind==='schema'&&r.name===name);if(matches.length===1)handle=matches[0].handle;}
         if(!handle)continue;
         // Handle identity breaks recursive dependency cycles, including self references.
-        dependency=null;for(const candidate of entries)if(candidate.handle)try{if(await handle.isSameEntry(candidate.handle)){dependency=candidate;break;}}catch{}
-        if(!dependency){try{dependency=await readEntry(handle);dependency.kind='schema';dependency.requested=false;entries.push(dependency);}catch(error){notify('Could not read schema '+name+': '+error.message);continue;}}
+        dependency=null;for(const candidate of entries)if(candidate.handle)try{if(await readWait(handle.isSameEntry(candidate.handle),'Checking dependency identity')){dependency=candidate;break;}}catch(error){if(error.name==='FileReadTimeout')throw error;}
+        if(!dependency){try{dependency=await readEntry(handle);dependency.kind='schema';dependency.requested=false;entries.push(dependency);}catch(error){if(error.name==='FileReadTimeout')throw error;notify('Could not read schema '+name+': '+error.message);continue;}}
         if(e.kind!=='schema'){e.schemaHint=name;break;}
       }
     }
@@ -160,38 +189,42 @@
     if($('#small-dialog').open&&$('#json-edit')){$('#json-apply').click();if($('#small-dialog').open)return;}
     if($('#editor').open&&$('#raw-json-source')){$('#raw-json-apply').click();if(activeData()?.rawText!==undefined)return;}
     if($('#editor').open){const el=document.activeElement;if(el&&['INPUT','TEXTAREA','SELECT'].includes(el.tagName)){el.blur();}}
-    let doc=current();if(!doc)return;
+    let doc=current();if(!doc)return;doc={...doc,value:C.clone(doc.value)};
     if(doc.rawText!==undefined){notify('Fix JSON syntax before saving.');openData('');return;}
-    busySave=true;saveFinished=new Promise(resolve=>finishSave=resolve);updateFiles();
+    saveFailed=false;saveStage='Checking document';busySave=true;saveFinished=new Promise(resolve=>finishSave=resolve);updateFiles();
     try{
       let errors=[];try{errors=state.mode==='schema'?schemaIssues().filter(e=>e.path.startsWith(doc.name+'#')):doc.schema?errorsNow():[];}catch(e){errors=[{message:e.message}];}
-      if(errors.length&&!await confirm('Save with schema validation issues?',errors.length+' validation issue(s) remain. This JSON may not work in software expecting this schema. Save it anyway?'))return;
+      if(errors.length){stage('Awaiting validation confirmation');}if(errors.length&&!await confirm('Save with schema validation issues?',errors.length+' validation issue(s) remain. This JSON may not work in software expecting this schema. Save it anyway?'))return;
       const record=recordFor(doc);let handle=as?null:record?.handle;
       if(!handle){
         if(!window.showSaveFilePicker){download(doc.name,doc.value);notify('Browser does not support saving in place. Downloaded a copy.');return;}
-        handle=await showSaveFilePicker({suggestedName:doc.name,types:[{description:'JSON',accept:{'application/json':['.json']}}]});
+        stage('Choosing destination');handle=await showSaveFilePicker({suggestedName:doc.name,...(record?.handle?{startIn:record.handle}:{}),types:[{description:'JSON',accept:{'application/json':['.json']}}]});
       }
       const namingKey=JSON.stringify([doc.kind,handle.name,doc.schema||null]),warnings=DocumentTools.namingWarnings(doc.kind,handle.name,doc.schema);
       if(warnings.length&&record?.namingAccepted!==namingKey){const allow=await ask('Nonstandard filename',`<p class="warning">${warnings.map(w=>h(w)).join('<br>')}</p><p class="hint">The file can still be saved with this name. Folder-based schema discovery may need an explicit schema reference or a manual selection. This warning is remembered for this filename and schema.</p><div class="modal-actions"><button id="naming-cancel">Cancel save</button><button id="naming-save-anyway" class="primary">Save with this name</button></div>`,done=>{$('#naming-cancel').onclick=()=>done(false);$('#naming-save-anyway').onclick=()=>done(true);});if(!allow)return;}
-      const permission={mode:'readwrite'};
-      if(await handle.queryPermission(permission)!=='granted'&&await handle.requestPermission(permission)!=='granted')throw Error('Write permission was not granted.');
-      let diskText;try{diskText=await (await handle.getFile()).text();}catch(e){if(e.name!=='NotFoundError')throw e;}
-      if(record&&await handle.isSameEntry(record.handle)&&diskText!==record.diskText&&!await confirm('File changed outside the editor','The file on disk changed since it was opened or saved. Overwrite those changes?'))return;
+      stage('Checking write permission');const permission={mode:'readwrite'};
+      if(await readWait(handle.queryPermission(permission),'Checking write permission')!=='granted'&&await readWait(handle.requestPermission(permission),'Requesting write permission')!=='granted')throw Error('Write permission was not granted.');
+      stage('Reading current disk contents');let diskText;try{diskText=await readWait(readWait(handle.getFile(),'Reading destination file').then(file=>readWait(file.text(),'Reading destination contents')),'Reading current disk contents');}catch(e){if(e.name!=='NotFoundError')throw e;}
+      if(record&&await readWait(handle.isSameEntry(record.handle),'Checking destination identity')&&diskText!==record.diskText&&!await confirm('File changed outside the editor','The file on disk changed since it was opened or saved. Overwrite those changes?'))return;
+      stage('Checking destination identity');for(const pending of blockedWrites){if(handle===pending.handle||await readWait(handle.isSameEntry(pending.handle),'Checking pending write'))throw Error('A previous write to this destination is still pending. Download a recovery copy or Save As to a different file.');}
       const targetRecord=await sameRecord(handle);
       if(targetRecord&&targetRecord.id!==doc.fileId&&(Object.values(state.schemaFiles||{}).includes(targetRecord.id)||state.data.some(d=>d.fileId===targetRecord.id)))throw Error('The chosen target is already open as another document. Close it before replacing it.');
       const renaming=doc.kind==='schema'&&handle.name!==doc.name;
       let savedValue=doc.value;
       if(renaming){const copy=C.clone(state.schemas);DocumentTools.renameSchema(copy,doc.name,handle.name);savedValue=copy[handle.name];}
-      const text=serialized(savedValue),writer=await handle.createWritable();try{await writer.write(text);await writer.close();}catch(e){await writer.abort().catch(()=>{});throw e;}
+      const text=serialized(savedValue);stage('Opening destination for writing');
+      const writer=await writeStep(handle,handle.createWritable(),'Opening destination for writing',w=>w?.abort());
+      try{stage('Writing file contents');await writeStep(handle,writer.write(text),'Writing file contents',()=>writer.abort());stage('Committing file to disk');await writeStep(handle,writer.close(),'Committing file to disk',()=>writer.abort());}
+      catch(e){if(!e.message.includes('timed out'))await readWait(writer.abort(),'Aborting failed write').catch(()=>{});throw e;}
       const id=targetRecord?.id||cryptoId();
       if(doc.kind==='schema'){
         if(renaming)change(()=>{DocumentTools.renameSchema(state.schemas,doc.name,handle.name);for(const d of state.data)if(d.schema===doc.name)d.schema=handle.name;state.schemaFiles||={};delete state.schemaFiles[doc.name];state.schemaFiles[handle.name]=id;if(state.activeSchema===doc.name)state.activeSchema=handle.name;});
         else{state.schemaFiles||={};state.schemaFiles[doc.name]=id;}
       }
       else{const d=state.data.find(d=>d.id===doc.id);if(d){d.fileId=id;d.name=handle.name;}}
-      await store({id,handle,name:handle.name,kind:doc.kind,schema:doc.schema||null,schemaPinned:record?.schemaPinned||false,lastOpened:Date.now(),diskText:text,savedValue:JSON.stringify(savedValue),namingAccepted:namingKey});
+      stage('Updating local file history');await store({id,handle,name:handle.name,kind:doc.kind,schema:doc.schema||null,schemaPinned:record?.schemaPinned||false,lastOpened:Date.now(),diskText:text,savedValue:JSON.stringify(savedValue),namingAccepted:namingKey});
       persist();render();notify('Saved '+handle.name+'.');
-    }catch(e){if(e.name!=='AbortError')notify('Save failed: '+e.message);}finally{busySave=false;finishSave();updateFiles();}
+    }catch(e){if(e.name!=='AbortError'){saveFailed=true;saveStage=saveStage+': '+e.message;notify('Save failed: '+e.message);}}finally{busySave=false;finishSave();updateFiles();}
   }
   saveButton.onclick=()=>save();$('#file-save').onclick=()=>save();$('#file-save-as').onclick=()=>save(true);
   if(APP_MODE)$('#export').onclick=()=>save(true);
@@ -201,7 +234,12 @@
     if(selected===null)return;change(()=>d.schema=selected||null);const r=recordFor(documentForData(d));if(r){r.schema=d.schema;r.schemaPinned=true;await store(r);}if($('#editor').open)showData();
   }
   assoc.onclick=associate;$('#file-associate').onclick=associate;
-  $('#file-close').onclick=async()=>{fileMenu.open=false;const doc=current();if(!doc)return;if(dirty(doc)&&!await confirm('Close unsaved file?','Closing this file removes its workspace draft. Save it first if you need those changes.'))return;change(()=>{if(doc.kind==='schema'){delete state.schemas[doc.name];if(state.schemaFiles)delete state.schemaFiles[doc.name];}else{state.data=state.data.filter(d=>d.id!==doc.id);state.activeData=state.data[0]?.id;}});};
+  async function closeDocument(doc){
+    fileMenu.open=false;if(!doc||busySave||busyOpen)return;
+    if(dirty(doc)&&!await confirm('Close unsaved file?',doc.name+' has unsaved changes. Closing removes its workspace draft. Save it first if you need those changes.'))return;
+    change(()=>{if(doc.kind==='schema'){delete state.schemas[doc.name];if(state.schemaFiles)delete state.schemaFiles[doc.name];}else{state.data=state.data.filter(d=>d.id!==doc.id);if(state.activeData===doc.id)state.activeData=state.data[0]?.id;}});
+  }
+  $('#file-close').onclick=()=>closeDocument(current());
   $('#file-kind').onclick=async()=>{
     fileMenu.open=false;const doc=current();if(!doc)return;
     if(!await confirm('Change document kind?',doc.kind==='schema'?'Move this schema to schema-free JSON? Referencing documents will report the missing schema.':'Interpret this JSON document as a schema?'))return;
@@ -214,6 +252,6 @@
   document.addEventListener('keydown',event=>{if(!(event.ctrlKey||event.metaKey)||event.altKey)return;if(event.key.toLowerCase()==='s'){event.preventDefault();save(event.shiftKey);}if(event.key.toLowerCase()==='o'){event.preventDefault();openPicker();}});
   window.addEventListener('beforeunload',event=>{if([...Object.keys(state.schemas).map(documentForSchema),...state.data.map(documentForData)].some(d=>dirty(d)&&(APP_MODE||d.fileId))){event.preventDefault();event.returnValue='';}});
   window.addEventListener('workspace-render',updateFiles);const ready=loadRecords();updateFiles();
-  window.WorkspaceFiles={openHandles:enqueue,save,recentOpen,reload,ready};
+  window.WorkspaceFiles={status:()=>({busySave,busyOpen,saveStage,saveFailed,pendingWrites:blockedWrites.size}),openHandles:enqueue,save,recentOpen,reload,ready};
   if('launchQueue' in window)launchQueue.setConsumer(params=>{if(params.files?.length)enqueue(params.files);});
 })();

@@ -1,0 +1,27 @@
+const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const http=require('node:http');
+const server=http.createServer((req,res)=>{const name=decodeURIComponent(new URL(req.url,'http://local').pathname).replace(/^\//,'')||'index.html';const file=path.resolve(__dirname,name);if(!file.startsWith(__dirname+path.sep)){res.writeHead(403).end();return;}fs.readFile(file,(e,body)=>{if(e){res.writeHead(404).end();return;}const types={'.js':'text/javascript','.css':'text/css','.html':'text/html','.webmanifest':'application/manifest+json','.json':'application/json','.svg':'image/svg+xml','.png':'image/png'};res.setHeader('Content-Type',types[path.extname(file)]||'application/octet-stream');res.end(body);});});
+(async()=>{await new Promise(r=>server.listen(0,'127.0.0.1',r));const browser=await chromium.launch({channel:'msedge',headless:true});try{
+const page=await browser.newPage({acceptDownloads:true}),errors=[];page.on('pageerror',e=>errors.push(e.message));await page.goto('http://127.0.0.1:'+server.address().port+'/?app=1');await page.waitForFunction(()=>window.WorkspaceFiles);await page.evaluate(()=>WorkspaceFiles.ready);
+await page.evaluate(async()=>{const dir=await navigator.storage.getDirectory();window.original=await dir.getFileHandle('original.json',{create:true});const w=await original.createWritable();await w.write('{"important":"keep me"}');await w.close();await WorkspaceFiles.openHandles([original]);window.nativeGet=FileSystemFileHandle.prototype.getFile;window.nativeWrite=FileSystemFileHandle.prototype.createWritable;});
+await page.clock.install();
+await page.evaluate(()=>{FileSystemFileHandle.prototype.getFile=function(){if(this.name==='original.json')return new Promise(resolve=>window.lateRead=resolve);return nativeGet.call(this);};window.saveTask=WorkspaceFiles.save();});
+await page.waitForFunction(()=>WorkspaceFiles.status().saveStage==='Reading current disk contents');assert.ok(await page.locator('#save-file').isDisabled());await page.screenshot({path:path.join(__dirname,'save-recovery.png')});
+const download=page.waitForEvent('download');await page.locator('#save-recovery').click();const artifact=await download;assert.equal(artifact.suggestedFilename(),'original.recovery.json');assert.deepEqual(JSON.parse(fs.readFileSync(await artifact.path(),'utf8')),{important:'keep me'});
+await page.clock.fastForward(16000);await page.evaluate(()=>saveTask);assert.equal(await page.locator('#save-file').isDisabled(),false);assert.match(await page.locator('#save-operation').innerText(),/Reading.*timed out/);
+await page.evaluate(()=>{FileSystemFileHandle.prototype.getFile=nativeGet;lateRead(new File(['{}'],'original.json'));});
+await page.evaluate(async()=>{window.copy=await (await navigator.storage.getDirectory()).getFileHandle('copy.json',{create:true});window.showSaveFilePicker=async options=>{window.pickerOptions=options;return copy;};await WorkspaceFiles.save(true);});
+assert.equal(await page.evaluate(()=>pickerOptions.suggestedName),'original.json');assert.equal(await page.evaluate(()=>pickerOptions.startIn.isSameEntry(original)),true);assert.deepEqual(await page.evaluate(async()=>JSON.parse(await (await copy.getFile()).text())),{important:'keep me'});
+for(const phase of ['create','write','close']){
+ await page.evaluate(phase=>{window.aborts=0;window.closes=0;window.writerCalls=0;const writer={write:()=>phase==='write'?new Promise(resolve=>window.releaseWrite=resolve):Promise.resolve(),close:()=>{closes++;return phase==='close'?new Promise(resolve=>window.releaseWrite=resolve):Promise.resolve();},abort:async()=>{aborts++;}};window.fakeWriter=writer;FileSystemFileHandle.prototype.createWritable=function(){writerCalls++;return phase==='create'?new Promise(resolve=>window.releaseWrite=()=>resolve(writer)):Promise.resolve(writer);};window.saveTask=WorkspaceFiles.save();},phase);
+ await page.waitForFunction(phase=>WorkspaceFiles.status().saveStage===(phase==='create'?'Opening destination for writing':phase==='write'?'Writing file contents':'Committing file to disk'),phase);
+ await page.clock.fastForward(61000);await page.evaluate(()=>saveTask);assert.equal(await page.locator('#save-file').isDisabled(),false);assert.equal(await page.evaluate(()=>WorkspaceFiles.status().pendingWrites),1);assert.match(await page.locator('#save-operation').innerText(),/uncertain/);
+ await page.evaluate(()=>WorkspaceFiles.save());assert.equal(await page.evaluate(()=>writerCalls),1);
+ await page.evaluate(async()=>{releaseWrite();await Promise.resolve();await Promise.resolve();await Promise.resolve();});await page.waitForFunction(()=>WorkspaceFiles.status().pendingWrites===0);assert.equal(await page.evaluate(()=>aborts),1);if(phase!=='close')assert.equal(await page.evaluate(()=>closes),0);
+ await page.evaluate(()=>{FileSystemFileHandle.prototype.createWritable=nativeWrite;});
+}
+await page.evaluate(()=>WorkspaceFiles.save());assert.equal(await page.evaluate(()=>WorkspaceFiles.status().saveFailed),false);assert.deepEqual(await page.evaluate(()=>activeData().value),{important:'keep me'});assert.deepEqual(errors,[]);console.log('Save recovery passed: hanging reads/create/write/close, recovery content, late cleanup, same-destination protection, normal save recovery and original-folder picker default.');
+}finally{await browser.close();await new Promise(r=>server.close(r));}})().catch(e=>{console.error(e);process.exitCode=1;});
