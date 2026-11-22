@@ -67,8 +67,21 @@
   function activateData(id){state.activeData=id;state.mode='data';const d=activeData();if(d?.schema)state.activeSchema=d.schema;$('#search').value='';persist();render();}
   function activateSchema(name){state.activeSchema=name;state.mode='schema';$('#search').value='';persist();render();}
   function ask(title,html,setup){return new Promise(resolve=>{openSmall(title,html);let answered=false;const finish=v=>{if(answered)return;answered=true;$('#small-dialog').removeEventListener('close',cancel);closeSmall();resolve(v);};const cancel=()=>{if($('#small-dialog').open)return;if(!answered){answered=true;$('#small-dialog').removeEventListener('close',cancel);resolve(null);}};$('#small-dialog').addEventListener('close',cancel);setup(finish);});}
-  function confirm(title,message){return ask(title,`<p class="warning">${h(message)}</p><div class="modal-actions"><button id="file-no">Cancel</button><button id="file-yes" class="primary">Continue</button></div>`,done=>{$('#file-no').onclick=()=>done(false);$('#file-yes').onclick=()=>done(true);});}
-  async function sameRecord(handle){if(typeof handle.getFile!=='function')return null;for(const r of records.values())try{if(await readWait(handle.isSameEntry(r.handle),'Checking file identity'))return r;}catch(e){if(e.name==='FileReadTimeout')throw e;}return null;}
+  function confirm(title,message,{focusConfirm=false}={}){return ask(title,`<p class="warning">${h(message)}</p><div class="modal-actions"><button id="file-no">Cancel</button><button id="file-yes" class="primary">Continue</button></div>`,done=>{$('#file-no').onclick=()=>done(false);$('#file-yes').onclick=()=>done(true);if(focusConfirm)$('#file-yes').focus();});}
+  let locations=new WeakMap();
+  async function fileLocation(handle){
+    if(!dependencyFolder||!handle)return null;
+    if(!locations.has(handle))locations.set(handle,(async()=>{const parts=await readWait(dependencyFolder.handle.resolve(handle),'Locating file in dependency folder');return parts?.length?JSON.stringify(parts):null;})().catch(error=>{if(error.name==='FileReadTimeout')throw error;return null;}));
+    return locations.get(handle);
+  }
+  async function sameFile(a,b,label){
+    if(a===b)return true;
+    if(a.name&&b.name&&a.name.toLowerCase()!==b.name.toLowerCase())return false;
+    const [left,right]=await Promise.all([fileLocation(a),fileLocation(b)]);
+    if(left!==null&&right!==null)return left===right;
+    return readWait(a.isSameEntry(b),label);
+  }
+  async function sameRecord(handle){if(typeof handle.getFile!=='function')return null;for(const r of records.values())try{if(await sameFile(handle,r.handle,'Checking file identity'))return r;}catch(e){if(e.name==='FileReadTimeout')throw e;}return null;}
   function opened(record){
     if(!record)return null;const name=Object.keys(state.schemaFiles||{}).find(n=>state.schemaFiles[n]===record.id);
     if(name)return documentForSchema(name);const d=state.data.find(d=>d.fileId===record.id);return d?documentForData(d):null;
@@ -102,7 +115,9 @@
         if(!handle&&(e.kind==='schema'||e.record?.schema||DocumentTools.referenceFilename(e.value?.$schema))){const matches=[...records.values()].filter(r=>r.kind==='schema'&&r.name===name);if(matches.length===1)handle=matches[0].handle;}
         if(!handle)continue;
         // Handle identity breaks recursive dependency cycles, including self references.
-        dependency=null;for(const candidate of entries)if(candidate.handle)try{if(await readWait(handle.isSameEntry(candidate.handle),'Checking dependency identity')){dependency=candidate;break;}}catch(error){if(error.name==='FileReadTimeout')throw error;}
+        let uncertain=false;dependency=null;
+        for(const candidate of entries)if(candidate.handle)try{if(await sameFile(handle,candidate.handle,'Checking dependency identity')){dependency=candidate;break;}}catch(error){uncertain=true;notify('Skipped dependency '+name+': could not verify file identity. Open its schema explicitly to review it.');break;}
+        if(uncertain)continue;
         if(!dependency){try{dependency=await readEntry(handle);dependency.kind='schema';dependency.requested=false;entries.push(dependency);}catch(error){if(error.name==='FileReadTimeout')throw error;notify('Could not read schema '+name+': '+error.message);continue;}}
         if(e.kind!=='schema'){e.schemaHint=name;break;}
       }
@@ -114,7 +129,7 @@
       for(const dialog of [$('#small-dialog'),$('#ai-dialog')].filter(Boolean))if(dialog.open){notify('Finish the current dialog to review incoming file changes.');await new Promise(resolve=>{const closed=()=>{if(dialog.open)return;dialog.removeEventListener('close',closed);resolve();};dialog.addEventListener('close',closed);});}
       await saveFinished;
       if($('#editor').open&&['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName))document.activeElement.blur();
-      busyOpen=true;updateFiles();try{return await openBatch(inputs,options);}finally{busyOpen=false;updateFiles();}
+      locations=new WeakMap();busyOpen=true;updateFiles();try{return await openBatch(inputs,options);}finally{busyOpen=false;updateFiles();}
     }).catch(e=>notify('Open failed: '+e.message));return openQueue;
   }
   async function chooseReload(e,doc,force){
@@ -177,7 +192,7 @@
     $('#recent-files').onchange=async e=>{const id=e.target.value;e.target.value='';fileMenu.open=false;if(id)await recentOpen(id);};
     $('#clear-recents').onclick=async()=>{for(const r of records.values()){r.hideRecent=true;await store(r);}updateFiles();notify('Recent list cleared. Open files retained.');};
     $('#file-dependency-folder').onclick=async()=>{
-      fileMenu.open=false;try{const handle=await showDirectoryPicker({id:'schema-dock-dependencies',mode:'read'});dependencyFolder={id:'dependency-folder',kind:'directory',name:handle.name,handle};const database=await db();await new Promise((resolve,reject)=>{const tx=database.transaction('recent','readwrite');tx.objectStore('recent').put(dependencyFolder);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);});updateFiles();notify('Dependency folder selected. Checking open files for neighboring schemas.');const handles=[...Object.keys(state.schemas).map(documentForSchema),...state.data.map(documentForData)].map(d=>recordFor(d)?.handle).filter(Boolean);if(handles.length)await enqueue(handles,{preserveSelection:true});}catch(e){if(e.name!=='AbortError')notify('Folder access failed: '+e.message);}
+      fileMenu.open=false;try{const handle=await showDirectoryPicker({id:'schema-dock-dependencies',mode:'read'});locations=new WeakMap();dependencyFolder={id:'dependency-folder',kind:'directory',name:handle.name,handle};const database=await db();await new Promise((resolve,reject)=>{const tx=database.transaction('recent','readwrite');tx.objectStore('recent').put(dependencyFolder);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);});updateFiles();notify('Dependency folder selected. Checking open files for neighboring schemas.');const handles=[...Object.keys(state.schemas).map(documentForSchema),...state.data.map(documentForData)].map(d=>recordFor(d)?.handle).filter(Boolean);if(handles.length)await enqueue(handles,{preserveSelection:true});}catch(e){if(e.name!=='AbortError')notify('Folder access failed: '+e.message);}
     };
   }
 
@@ -191,7 +206,7 @@
     if($('#editor').open){const el=document.activeElement;if(el&&['INPUT','TEXTAREA','SELECT'].includes(el.tagName)){el.blur();}}
     let doc=current();if(!doc)return;doc={...doc,value:C.clone(doc.value)};
     if(doc.rawText!==undefined){notify('Fix JSON syntax before saving.');openData('');return;}
-    saveFailed=false;saveStage='Checking document';busySave=true;saveFinished=new Promise(resolve=>finishSave=resolve);updateFiles();
+    locations=new WeakMap();saveFailed=false;saveStage='Checking document';busySave=true;saveFinished=new Promise(resolve=>finishSave=resolve);updateFiles();
     try{
       let errors=[];try{errors=state.mode==='schema'?schemaIssues().filter(e=>e.path.startsWith(doc.name+'#')):doc.schema?errorsNow():[];}catch(e){errors=[{message:e.message}];}
       if(errors.length){stage('Awaiting validation confirmation');}if(errors.length&&!await confirm('Save with schema validation issues?',errors.length+' validation issue(s) remain. This JSON may not work in software expecting this schema. Save it anyway?'))return;
@@ -205,8 +220,8 @@
       stage('Checking write permission');const permission={mode:'readwrite'};
       if(await readWait(handle.queryPermission(permission),'Checking write permission')!=='granted'&&await readWait(handle.requestPermission(permission),'Requesting write permission')!=='granted')throw Error('Write permission was not granted.');
       stage('Reading current disk contents');let diskText;try{diskText=await readWait(readWait(handle.getFile(),'Reading destination file').then(file=>readWait(file.text(),'Reading destination contents')),'Reading current disk contents');}catch(e){if(e.name!=='NotFoundError')throw e;}
-      if(record&&await readWait(handle.isSameEntry(record.handle),'Checking destination identity')&&diskText!==record.diskText&&!await confirm('File changed outside the editor','The file on disk changed since it was opened or saved. Overwrite those changes?'))return;
-      stage('Checking destination identity');for(const pending of blockedWrites){if(handle===pending.handle||await readWait(handle.isSameEntry(pending.handle),'Checking pending write'))throw Error('A previous write to this destination is still pending. Download a recovery copy or Save As to a different file.');}
+      if(record&&await sameFile(handle,record.handle,'Checking destination identity')&&diskText!==record.diskText&&!await confirm('File changed outside the editor','The file on disk changed since it was opened or saved. Overwrite those changes?'))return;
+      stage('Checking destination identity');for(const pending of blockedWrites){if(await sameFile(handle,pending.handle,'Checking pending write'))throw Error('A previous write to this destination is still pending. Download a recovery copy or Save As to a different file.');}
       const targetRecord=await sameRecord(handle);
       if(targetRecord&&targetRecord.id!==doc.fileId&&(Object.values(state.schemaFiles||{}).includes(targetRecord.id)||state.data.some(d=>d.fileId===targetRecord.id)))throw Error('The chosen target is already open as another document. Close it before replacing it.');
       const renaming=doc.kind==='schema'&&handle.name!==doc.name;
@@ -236,7 +251,7 @@
   assoc.onclick=associate;$('#file-associate').onclick=associate;
   async function closeDocument(doc){
     fileMenu.open=false;if(!doc||busySave||busyOpen)return;
-    if(dirty(doc)&&!await confirm('Close unsaved file?',doc.name+' has unsaved changes. Closing removes its workspace draft. Save it first if you need those changes.'))return;
+    if(dirty(doc)&&!await confirm('Close unsaved file?',doc.name+' has unsaved changes. Closing removes its workspace draft. Save it first if you need those changes.',{focusConfirm:true}))return;
     change(()=>{if(doc.kind==='schema'){delete state.schemas[doc.name];if(state.schemaFiles)delete state.schemaFiles[doc.name];}else{state.data=state.data.filter(d=>d.id!==doc.id);if(state.activeData===doc.id)state.activeData=state.data[0]?.id;}});
   }
   $('#file-close').onclick=()=>closeDocument(current());
