@@ -5,14 +5,20 @@
   const records=new Map();let dbPromise,busySave=false,busyOpen=false,dependencyFolder=null,openQueue=Promise.resolve(),saveFinished=Promise.resolve(),finishSave=()=>{};
   // Bound individual reads, never an entire import: a timed-out read cannot
   // resume later and change the workspace after its lock has been released.
+  const fileOperations=[];
+  function fileError(context,error){console.error('[Schema Dock files] '+context,error);}
   async function readWait(promise,label,timeout=15000){
-    let timer;try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Object.assign(Error(label+' timed out. Retry the operation.'),{name:'FileReadTimeout'})),timeout);})]);}finally{clearTimeout(timer);}
+    const event={operation:label,started:new Date().toISOString(),status:'pending'},start=performance.now();fileOperations.push(event);if(fileOperations.length>100)fileOperations.shift();
+    const timeoutError=Object.assign(Error(label+' timed out. Retry the operation.'),{name:'FileReadTimeout'});
+    let timer;try{const result=await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(timeoutError),timeout);})]);event.status='complete';return result;}
+    catch(error){event.status='failed';event.error={name:error.name,message:error.message};if(!['NotFoundError','AbortError'].includes(error.name))fileError(label,error);throw error;}
+    finally{clearTimeout(timer);event.elapsedMs=Math.round(performance.now()-start);}
   }
   const keyCurrent=()=>state.mode==='schema'?'schema:'+state.activeSchema:'data:'+state.activeData;
   const current=()=>state.mode==='schema'?(C.own(state.schemas,state.activeSchema)?{key:keyCurrent(),name:state.activeSchema,value:state.schemas[state.activeSchema],kind:'schema',fileId:state.schemaFiles?.[state.activeSchema]}:null):activeData()?{...activeData(),key:keyCurrent(),kind:'data'}:null;
   function db(){return dbPromise||=readWait(new Promise((resolve,reject)=>{const r=indexedDB.open('schema-dock-files',1);r.onupgradeneeded=()=>r.result.createObjectStore('recent',{keyPath:'id'});r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);r.onblocked=()=>reject(Error('Local file history is blocked by another app window.'));}),'Opening local file history');}
-  async function store(record){records.set(record.id,record);try{const database=await db();await readWait(new Promise((resolve,reject)=>{const tx=database.transaction('recent','readwrite');tx.objectStore('recent').put(record);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);}), 'Updating local file history');}catch{notify('Recent-file storage unavailable. Your file can still be saved.');}}
-  async function loadRecords(){try{const database=await db();const list=await new Promise((resolve,reject)=>{const r=database.transaction('recent').objectStore('recent').getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});for(const r of list)if(r.kind==='directory')dependencyFolder=r;else records.set(r.id,r);}catch{}updateFiles();}
+  async function store(record){records.set(record.id,record);try{const database=await db();await readWait(new Promise((resolve,reject)=>{const tx=database.transaction('recent','readwrite');tx.objectStore('recent').put(record);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);}), 'Updating local file history');}catch(error){fileError('Updating local file history',error);notify('Recent-file storage unavailable. Your file can still be saved.');}}
+  async function loadRecords(){try{const database=await db();const list=await new Promise((resolve,reject)=>{const r=database.transaction('recent').objectStore('recent').getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});for(const r of list)if(r.kind==='directory')dependencyFolder=r;else records.set(r.id,r);}catch(error){fileError('Loading local file history',error);}updateFiles();}
   function recordFor(doc){return doc?.fileId?records.get(doc.fileId):null;}
   function serialized(value){return JSON.stringify(value,null,2)+'\n';}
   function dirty(doc){if(!doc)return false;const r=recordFor(doc);return !r||doc.rawText!==undefined||JSON.stringify(doc.value)!==r.savedValue;}
@@ -88,17 +94,25 @@
   }
   async function readEntry(input){
     const handle=typeof input.getFile==='function'?input:null;
-    if(handle&&await readWait(handle.queryPermission({mode:'read'}),'Checking read permission')!=='granted'){
-      if(!navigator.userActivation.isActive||await handle.requestPermission({mode:'read'})!=='granted')throw Error('Read permission is needed. Open this file from the File menu to grant access again.');
+    let file=input;
+    if(handle){
+      try{file=await readWait(handle.getFile(),'Reading '+(input.name||'file'));}
+      catch(error){
+        if(error.name!=='NotAllowedError')throw error;
+        if(!navigator.userActivation.isActive)throw Error('Read access expired for '+input.name+'. Use Open JSON to select the file again.');
+        const permission=await readWait(handle.requestPermission({mode:'read'}),'Requesting read permission for '+input.name);
+        if(permission!=='granted')throw Error('Read permission was not granted for '+input.name+'.');
+        file=await readWait(handle.getFile(),'Reading '+input.name+' after permission grant');
+      }
     }
-    const file=handle?await readWait(handle.getFile(),'Reading '+(input.name||'file')):input,text=await readWait(file.text(),'Reading '+file.name);let value,error;
+    const text=await readWait(file.text(),'Reading '+file.name);let value,error;
     try{value=DocumentTools.parse(text);}catch(e){error=e.message;value=null;}
     const record=handle?await sameRecord(handle):null,doc=opened(record);
     return {handle,name:file.name,text,value,error,record,requested:true,kind:doc?.kind==='schema'||record?.kind==='schema'?'schema':error?'json':DocumentTools.classify(file.name,value)};
   }
   async function parentDirectory(handle){
     if(!handle||!dependencyFolder)return null;
-    try{const root=dependencyFolder.handle;if(await readWait(root.queryPermission({mode:'read'}),'Checking folder permission')!=='granted')return null;const path=await readWait(root.resolve(handle),'Locating dependency folder');if(!path?.length)return null;let dir=root;for(const part of path.slice(0,-1))dir=await readWait(dir.getDirectoryHandle(part),'Reading dependency folder');return dir;}catch(e){if(e.name==='FileReadTimeout')throw e;return null;}
+    try{const root=dependencyFolder.handle;const path=await readWait(root.resolve(handle),'Locating dependency folder');if(!path?.length)return null;let dir=root;for(const part of path.slice(0,-1))dir=await readWait(dir.getDirectoryHandle(part),'Reading dependency folder');return dir;}catch(e){if(e.name==='FileReadTimeout')throw e;return null;}
   }
   async function discover(entries){
     for(let i=0;i<entries.length;i++){
@@ -130,7 +144,7 @@
       await saveFinished;
       if($('#editor').open&&['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName))document.activeElement.blur();
       locations=new WeakMap();busyOpen=true;updateFiles();try{return await openBatch(inputs,options);}finally{busyOpen=false;updateFiles();}
-    }).catch(e=>notify('Open failed: '+e.message));return openQueue;
+    }).catch(e=>{fileError('Opening files',e);notify('Open failed: '+e.message);});return openQueue;
   }
   async function chooseReload(e,doc,force){
     const changed=e.text!==e.record.diskText,local=dirty(doc);
@@ -139,7 +153,7 @@
   }
   async function openBatch(inputs,options={}){
     const selected=current(),entries=[],counts={reloaded:0,kept:0,errors:0};
-    for(const input of inputs)try{entries.push(await readEntry(input));}catch(e){counts.errors++;notify('Could not read '+(input.name||'file')+': '+e.message);}
+    for(const input of inputs)try{entries.push(await readEntry(input));}catch(e){counts.errors++;fileError('Reading '+(input.name||'file'),e);notify('Could not read '+(input.name||'file')+': '+e.message);}
     if(!entries.length)return counts;
     await discover(entries);
     const ambiguous=entries.filter(e=>e.kind==='ambiguous'&&!opened(e.record));
@@ -175,7 +189,7 @@
   }
   async function recentOpen(id){
     const record=records.get(id);if(!record)return;
-    try{const opts={mode:'read'};if(await record.handle.queryPermission(opts)!=='granted'&&await record.handle.requestPermission(opts)!=='granted')throw Error('Read permission was not granted.');return await enqueue([record.handle]);}
+    try{return await enqueue([record.handle]);}
     catch(e){notify('Could not reopen '+record.name+': '+e.message+'. Use Open JSON to locate it again.');}
   }
   async function reload(all){
@@ -239,7 +253,7 @@
       else{const d=state.data.find(d=>d.id===doc.id);if(d){d.fileId=id;d.name=handle.name;}}
       stage('Updating local file history');await store({id,handle,name:handle.name,kind:doc.kind,schema:doc.schema||null,schemaPinned:record?.schemaPinned||false,lastOpened:Date.now(),diskText:text,savedValue:JSON.stringify(savedValue),namingAccepted:namingKey});
       persist();render();notify('Saved '+handle.name+'.');
-    }catch(e){if(e.name!=='AbortError'){saveFailed=true;saveStage=saveStage+': '+e.message;notify('Save failed: '+e.message);}}finally{busySave=false;finishSave();updateFiles();}
+    }catch(e){if(e.name!=='AbortError'){fileError('Saving: '+saveStage,e);saveFailed=true;saveStage=saveStage+': '+e.message;notify('Save failed: '+e.message);}}finally{busySave=false;finishSave();updateFiles();}
   }
   saveButton.onclick=()=>save();$('#file-save').onclick=()=>save();$('#file-save-as').onclick=()=>save(true);
   if(APP_MODE)$('#export').onclick=()=>save(true);
@@ -267,6 +281,6 @@
   document.addEventListener('keydown',event=>{if(!(event.ctrlKey||event.metaKey)||event.altKey)return;if(event.key.toLowerCase()==='s'){event.preventDefault();save(event.shiftKey);}if(event.key.toLowerCase()==='o'){event.preventDefault();openPicker();}});
   window.addEventListener('beforeunload',event=>{if([...Object.keys(state.schemas).map(documentForSchema),...state.data.map(documentForData)].some(d=>dirty(d)&&(APP_MODE||d.fileId))){event.preventDefault();event.returnValue='';}});
   window.addEventListener('workspace-render',updateFiles);const ready=loadRecords();updateFiles();
-  window.WorkspaceFiles={status:()=>({busySave,busyOpen,saveStage,saveFailed,pendingWrites:blockedWrites.size}),openHandles:enqueue,save,recentOpen,reload,ready};
+  window.WorkspaceFiles={diagnostics:()=>({fileApiVersion:'2026-11-22.5',browser:navigator.userAgent,serviceWorker:navigator.serviceWorker?.controller?.scriptURL||null,appMode:APP_MODE,busyOpen,busySave,saveStage,saveFailed,operations:fileOperations.map(event=>({...event}))}),status:()=>({busySave,busyOpen,saveStage,saveFailed,pendingWrites:blockedWrites.size}),openHandles:enqueue,save,recentOpen,reload,ready};
   if('launchQueue' in window)launchQueue.setConsumer(params=>{if(params.files?.length)enqueue(params.files);});
 })();
