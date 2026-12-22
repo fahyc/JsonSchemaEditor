@@ -56,7 +56,20 @@ const server=http.createServer((req,res)=>{const name=decodeURIComponent(new URL
     await page.evaluate(async()=>{const h=await (await navigator.storage.getDirectory()).getFileHandle('broken.json'),w=await h.createWritable();await w.write('{"external":1}');await w.close();});
     await page.keyboard.press('Control+s');await page.locator('#file-no').click();assert.equal(await page.evaluate(async()=>JSON.parse(await (await (await (await navigator.storage.getDirectory()).getFileHandle('broken.json')).getFile()).text()).external),1);
     // Cache the shell, then verify an offline installed launch does not fetch examples.
-    await page.evaluate(()=>navigator.serviceWorker.ready);await page.reload();await page.waitForFunction(()=>window.WorkspaceFiles);await context.setOffline(true);await page.reload();await page.waitForFunction(()=>window.WorkspaceFiles);assert.equal(await page.locator('#json-list').count(),1);await context.setOffline(false);
+    await page.evaluate(()=>navigator.serviceWorker.ready);await page.reload();await page.waitForFunction(()=>window.WorkspaceFiles);await context.setOffline(true);await page.reload();await page.waitForFunction(()=>window.WorkspaceFiles);assert.equal(await page.locator('#json-list').count(),1);
+    await page.locator('#tools').click();await page.locator('[data-command="infer"]').click();
+    // Data mode preselects the current JSON. Isolate the pasted sample.
+    for(const el of await page.locator('[data-sample]:checked').all())await el.uncheck();
+    await page.locator('#infer-name').fill('offline.schema.json');await page.locator('#infer-text').fill('{"offline":true}');
+    await page.locator('#infer-review').click();await page.locator('#infer-apply').click();
+    await page.locator('.node-root').first().click();
+    assert.deepEqual(await page.locator('.field-name').evaluateAll(inputs=>inputs.map(x=>x.value)),['offline']);
+    await page.locator('.field-visual').first().click();
+    await page.locator('[data-tab="Annotations"]').click();await page.locator('[data-rule="$comment"]').fill('Offline edit');
+    await page.locator('#rule-apply').click();await page.locator('#close-editor').click();
+    await page.reload();await page.waitForFunction(()=>window.WorkspaceFiles);
+    assert.equal(await page.evaluate(()=>state.schemas['offline.schema.json'].properties.offline.$comment),'Offline edit');
+    await context.setOffline(false);
     await page.screenshot({path:path.join(__dirname,'pwa-preview.png')});assert.deepEqual(errors,[]);
     console.log('PWA browser tests passed: separate startup, launch batch, dependencies, free JSON, native save / Save As, validation warning, recents, malformed JSON recovery, external-change protection, offline.');
   }finally{await browser.close();}

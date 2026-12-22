@@ -38,6 +38,44 @@ Schema filenames and JSON Schema dialect declarations identify schemas. Document
 
 The **+** beside JSON Files creates a blank JSON object. Its node editor supports property creation/renaming/removal, empty property names, escaped names, arbitrary JSON types, nested objects/arrays, heterogeneous array items, and reordering. Object/array children remain nodes. Scalars and null can also be root documents. **JSON** edits source text. Malformed opened JSON retains its original source for correction instead of being discarded; syntax must be fixed before disk saving. Schema-free documents receive syntax checks, with no schema property restrictions or game-specific reference inference. Saving formats JSON with two-space indentation; exact whitespace and arbitrary-precision numbers are not preserved by the JavaScript value editor. JSONC/JSON5 and large-file virtualization are outside this version.
 
+## Tools and navigation
+
+Open **Tools** in the graph toolbar or press **Ctrl+K** (Cmd+K on Mac). Filter commands by name and use the arrow keys and Enter. The command list changes when a node is open. Press Enter in graph search to search individual schema fields across open files, including descriptions, types, enum values and rules. Choose a result to jump to that field.
+
+- **Map** toggles the minimap. Click or drag inside it to pan. Use **−** on a card to fold descendants and **◎** to focus on that type and its dependencies. Shared descendants stay visible when another visible branch needs them. **Show all branches** clears focus and folds.
+- Shift-click cards to select a group. Drag a selected card to move the group. Open the selection list to edit individual nodes. **Duplicate** creates copies in the active schema's `$defs` and rewrites links within the group.
+- Gold warnings mark cards with validation issues. Choose an issue in the validation panel to navigate. **Schema statistics** counts fields, references, branches and nested schema depth without expanding recursion.
+- Schema nodes have breadcrumbs, **Bookmark** and **Note** actions. **Tools → Bookmarks & notes** revisits marked locations. These markers stay in the workspace and are excluded from JSON exports.
+
+## Visual schema authoring
+
+Use **Visual rules** on a node or field. Open nested rules and use **Back** or the breadcrumb buttons to return. **Apply all** commits the entire edit in one undo step. Cancel discards it.
+
+- **General** includes type, reference, constant, enum, numeric bounds, length limits and a Unicode regex tester. Use one test string per line.
+- **Object** covers required fields, property counts, `patternProperties`, `propertyNames`, `additionalProperties`, `unevaluatedProperties`, `dependentRequired` and `dependentSchemas`. Change a nested schema to **Forbid all values** to set it to `false`.
+- **Array** includes size, uniqueness, tuple positions in `prefixItems`, `items`, `contains`, match counts and `unevaluatedItems`.
+- **Variants** manages `oneOf`, `anyOf`, `allOf` and `not`. Tagged variants add an object with a required discriminator and a constant string tag. When you add a tag to a closed object, closure moves from `additionalProperties: false` to `unevaluatedProperties: false` so both common fields and branch fields are allowed.
+- **Conditions** lets you edit `if`, `then` and `else` directly. The condition builder adds independent rules under `allOf`. Equality values parse as JSON when possible. Quote a numeric-looking string to keep it a string.
+- **Annotations** includes title, description, default, examples, deprecation, read/write hints and `$comment`.
+
+**Split source** shows the selected node's JSON next to the form. Committed form changes update the JSON. Editing JSON pauses the form until you apply or revert it. Invalid source blocks closing and saving. Drag the grip beside a field or use its up/down buttons to reorder properties. JavaScript lists integer keys first in numeric order.
+
+In **Tools → Authoring preferences**, standards mode leaves `additionalProperties` unspecified on new objects. By default the editor creates explicitly closed objects. Both modes respect existing schemas. Special string formats are hidden by default. Enable them here to show the format picker, detect formats during inference and validate recognized formats. Preferences are local to the browser or installed workspace.
+
+## Infer a schema from examples
+
+1. Open **Tools → Infer schema from JSON**. Select open documents, choose or drop JSON files, or paste JSON. Data mode initially selects the current file. A top-level array normally represents one sample. Enable **Treat array elements as examples** for a batch.
+2. Choose the required frequency, whether to suggest enums, whether to extract repeated structures into `$defs`, and whether to close new objects. Frequencies use occurrences of the containing object. The default requires fields present in every observation. Enum suggestions need 2–10 distinct scalar values and at least twice that many observations.
+3. Preview field counts, inferred rules, validation failures and the resulting JSON. A lower frequency threshold can reject examples that omit an inferred requirement. Merge adds missing fields to compatible inline objects and preserves existing constraints. It leaves references and union branches intact. Review warnings before applying.
+4. Optionally configure a key and model under **Generate with AI** first. In the preview, expand **Optional AI descriptions** to review outgoing field paths and types. Only the explicit request button contacts that provider. Sample values stay local. Field names can contain sensitive information. Review, edit or clear suggestions before applying.
+
+## Refactoring and review
+
+- **Tools → Definitions and aliases** lists definitions. Use **Find usages** on a node or the **•••** menu on a field. Extract an inline schema to a named definition or rename and move a definition to another open file. These operations update references across open schemas. Save each changed file. Closed files cannot be updated.
+- **Inline reference** and **Promote to deep copy** make independent copies with rebased recursive links. **Bundle dependencies into one schema** previews and downloads a copy with referenced documents under local definitions. Missing dependencies stop bundling. Relocation and bundling reject unsupported nested IDs and anchors.
+- **Duplicate objects & unused definitions** follows links from every open schema root. It flags unreachable top-level definitions and compares objects by their rules or overlap in field names. Similarity is a review aid. Nothing is removed automatically.
+- **Compare schema versions** compares two open files by JSON Pointer and checks open data against both. Narrower rules may break older inputs. Wider rules may produce values older consumers reject. Changes involving composition, references and other ambiguous constraints need manual review. This comparison does not prove schema equivalence.
+
 ## Schema authoring
 
 - Click any graph node for the full-screen editor. Change field names, types, descriptions, and required flags.
@@ -69,7 +107,7 @@ In schema-free JSON and data forms, the button appears for resolvable reference 
 2. Open a node and fill its declared fields. Required fields are initialized; optional fields stay absent until **Add value** is used. Missing required fields remain visible and can be added. Arrays support add, remove, and reorder.
 3. Choose a `oneOf` variant in its instance editor. Switching replaces that instance with the selected variant's required fields/defaults after a confirmation, and can be undone.
 4. **Find ID / name** searches all loaded data files, with instance-type and identifier-field filters. It inserts only a string. It never copies an object or creates a shared data node. Array reference fields such as `entryContacts` also support search. Import world/region data alongside mission data to supply cross-document candidates.
-5. Schema-defined dictionaries support arbitrary keys constrained by `propertyNames`, with values edited against `additionalProperties`. Other undeclared fields cannot be created in the form editor.
+5. **Dictionary entry** adds keys to dictionaries, objects with pattern rules and explicitly open objects. Standards mode also offers it when `additionalProperties` is omitted. The editor checks `propertyNames` and uses the first matching pattern or the additional property rule to initialize the value. Validation applies all matching rules.
 6. Validation reports JSON Pointers and constraints. Click a data error to open the nearest owning node. Invalid imports and source edits are retained for repair, including undeclared fields that can be removed. Saving/exporting valid JSON that violates its schema requires an explicit warning confirmation.
 7. The **×** on a data node deletes only that instance and its contained children. Every field outside that subtree and every other open document is preserved, including ID/name reference strings and array entries. A read-only report after deletion lists possible broken references inferred from loaded data, with their document, JSON Pointer, retained value and reason. Identity fields (`id`, `name`, `address`) are excluded from reference guesses. A surviving matching target in a reference’s own document prevents duplicate-file false alarms. Explicit JSON Pointer references to the removed subtree or shifted array indexes are also reported. Matches are suggestions, not proof of a relationship; unloaded files cannot be checked. The report offers **Undo deletion** and **Done**. No reference-pruning controls are offered. Undo/Redo affects only the deleted subtree or root document. This data-deletion behavior also applies to schema-free JSON.
 
@@ -87,11 +125,15 @@ Recent file handles and disk baselines use IndexedDB, while workspace values use
 
 ## Supported schema behavior
 
-The validator is intentionally scoped to these game contracts, with tests against all three supplied schemas. It supports local/cross-file JSON Pointer `$ref`, `$defs`, object/array/scalar types, nullable type arrays, `required`, `additionalProperties` schemas, `propertyNames`, `oneOf`, `anyOf`, `allOf`, `if`/`then`/`else`, `not`, `enum`, `const`, `default` initialization, string length/pattern, numeric bounds, `multipleOf`, array bounds/uniqueness, object property counts, and `prefixItems`.
+The editor targets Draft 2020-12. Validation covers local and cross-file JSON Pointer `$ref`, `$defs`, scalar, object, array and nullable types, the visual constraints above, and combinations of those rules. The validator tracks evaluated properties and array positions across successful branches. It does not implement the full metaschema, dynamic references, nested resource scopes or anchors. Unknown keywords are preserved without validation.
 
-Omitted `additionalProperties` permits extra properties, following standard JSON Schema semantics. New objects created by this editor explicitly use `additionalProperties: false`. Explicitly declared dictionaries remain available. The app is not a general JSON Schema 2020-12 conformance implementation: dynamic references/anchors, `unevaluatedProperties`, `contains`, formats, and other unlisted validation keywords are not implemented. Advanced schema JSON is preserved, but unimplemented keywords are not validated. The three bundled schemas use none of those unsupported validation features.
+Omitted `additionalProperties` permits extra fields. Optional format checks cover date, time, date-time, UUID, email, URI, hostname, IPv4 and IPv6 using practical browser checks. They do not cover every RFC edge case. Inference skips hostname detection because ordinary words often resemble hostnames.
+
+The standalone web and installed apps include the full workspace tools. Embedded sessions retain their host-managed controls and read-only restrictions. Visual rules are available in editable embedded sessions.
 
 ## Development checks
+
+Run all tests with Playwright and Edge available using `node --test --test-concurrency=2 "*.test.cjs"`. The new dependency-free suites run with `node --test rules.test.cjs inference.test.cjs maintenance.test.cjs`. Run `node tools-browser.test.cjs` for the integrated authoring workflow, including mocked description generation. The PWA test also creates and edits an inferred schema offline.
 
 Run the dependency-free contract tests:
 

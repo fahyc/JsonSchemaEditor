@@ -15,12 +15,7 @@
       source=target.schema;sourceDoc=target.doc;sourcePath=target.path;chain[chain.length-1].target=target;
     }
     const copies=new Map(),pending=[];
-    function walk(schema,visit,p=''){
-      visit(schema,p);if(!schema||typeof schema!=='object')return;
-      for(const k of ['properties','$defs','definitions','patternProperties','dependentSchemas'])for(const [name,child]of Object.entries(schema[k]||{}))walk(child,visit,p+'/'+k+'/'+C.esc(name));
-      for(const k of ['oneOf','anyOf','allOf','prefixItems'])for(const [i,child]of (schema[k]||[]).entries())walk(child,visit,p+'/'+k+'/'+i);
-      for(const k of ['items','additionalProperties','propertyNames','not','if','then','else','contains'])if(Array.isArray(schema[k]))schema[k].forEach((child,i)=>walk(child,visit,p+'/'+k+'/'+i));else if(schema[k]!==undefined)walk(schema[k],visit,p+'/'+k);
-    }
+    const walk=C.walk;
     function copy(schema,from,origin){
       const out=C.clone(schema);
       if(out&&typeof out==='object')delete out.$id;

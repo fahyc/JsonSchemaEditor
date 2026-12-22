@@ -61,7 +61,7 @@
       if(el.tagName==='TEXTAREA')el.readOnly=locked;
       else el.disabled=locked||el.dataset.embedDisabled==='yes';
     }
-    const mutationButtons='#new-schema,#undo,#redo,#ai-open,.node-delete,.node-promote,#editor-promote-root,#add-field,#add-object,#add-variant,#apply-rules,#create-type,#name-create,#json-apply,.field-delete,.field-promote,.field-enum,[data-variant-delete]';
+    const mutationButtons='#visual-rules,.field-visual,#new-schema,#undo,#redo,#ai-open,.node-delete,.node-promote,#editor-promote-root,#add-field,#add-object,#add-variant,#apply-rules,#create-type,#name-create,#json-apply,.field-delete,.field-promote,.field-enum,[data-variant-delete]';
     for(const el of document.querySelectorAll(mutationButtons)) {
       if(el.id==='undo'||el.id==='redo')el.disabled=locked||!(el.id==='undo'?undo:redo).length;
       else el.disabled=locked;

@@ -46,7 +46,14 @@ const GraphUI=(()=>{
     if(!gesture||gesture.id!==event.pointerId)return;
     const g=gesture;gesture=null;suppressGraphClick=g.moved;
     if(g.moved&&g.node){
-      if(event.type==='pointercancel'){if(g.hadOffset)offsets[g.key]=g.offset;else delete offsets[g.key];const p=graphLayout.positions.get(g.node.key);Object.assign(p,g.position);g.element.style.left=p.x+'px';g.element.style.top=p.y+'px';extent(graphLayout);drawGraphEdges();}
+      if(event.type==='pointercancel'){
+        for(const m of g.members){
+          if(m.hadOffset)offsets[m.key]=m.offset;else delete offsets[m.key];
+          Object.assign(graphLayout.positions.get(m.node.key),m.position);
+          m.element.style.left=m.position.x+'px';m.element.style.top=m.position.y+'px';
+        }
+        extent(graphLayout);drawGraphEdges();
+      }
       else remember();
     }
     canvas.classList.remove('is-panning','is-moving-node');g.element?.classList.remove('is-dragging');if(canvas.hasPointerCapture(event.pointerId))canvas.releasePointerCapture(event.pointerId);
@@ -59,10 +66,18 @@ const GraphUI=(()=>{
     canvas.addEventListener('wheel',hide,{passive:true});canvas.addEventListener('click',hide);
     canvas.addEventListener('pointerdown',event=>{
       if(!event.isPrimary||![0,1].includes(event.button))return;
-      hide();if(event.target.closest('.node-delete,.node-promote'))return;const element=event.target.closest('.node'),n=element?visible[+element.dataset.node]:null;
+      hide();if(event.target.closest('button,#minimap,#graph-controls'))return;const element=event.target.closest('.node'),n=element?visible[+element.dataset.node]:null;
       if(n&&event.button!==0){event.preventDefault();return;}
       suppressGraphClick=false;gesture={id:event.pointerId,x:event.clientX,y:event.clientY,camera:{...camera},moved:false,node:n,element};
-      if(n){const k=key(n);Object.assign(gesture,{key:k,hadOffset:C.own(offsets,k),offset:{x:offsets[k]?.x||0,y:offsets[k]?.y||0},position:{...graphLayout.positions.get(n.key)}});}
+      if(n){
+        gesture.members=[];
+        const cards=$$('#nodes .node');
+        for(const [i,node] of visible.entries()){
+          if(node!==n&&!(Explorer.selected(n.key)&&Explorer.selected(node.key)))continue;
+          const k=key(node);
+          gesture.members.push({node,element:cards[i],key:k,hadOffset:C.own(offsets,k),offset:{x:offsets[k]?.x||0,y:offsets[k]?.y||0},position:{...graphLayout.positions.get(node.key)}});
+        }
+      }
       if(event.button===1)event.preventDefault();
     });
     canvas.addEventListener('pointermove',event=>{
@@ -70,7 +85,15 @@ const GraphUI=(()=>{
       const dx=event.clientX-g.x,dy=event.clientY-g.y;if(!g.moved&&Math.hypot(dx,dy)<5)return;
       if(!g.moved){g.moved=true;hide();canvas.setPointerCapture(event.pointerId);canvas.classList.add(g.node?'is-moving-node':'is-panning');g.element?.classList.add('is-dragging');}
       event.preventDefault();
-      if(g.node){const p=graphLayout.positions.get(g.node.key);p.x=g.position.x+dx/zoom;p.y=g.position.y+dy/zoom;offsets[g.key]={x:g.offset.x+dx/zoom,y:g.offset.y+dy/zoom};g.element.style.left=p.x+'px';g.element.style.top=p.y+'px';extent(graphLayout);drawGraphEdges();}
+      if(g.node){
+        for(const m of g.members){
+          const p=graphLayout.positions.get(m.node.key);
+          p.x=m.position.x+dx/zoom;p.y=m.position.y+dy/zoom;
+          offsets[m.key]={x:m.offset.x+dx/zoom,y:m.offset.y+dy/zoom};
+          m.element.style.left=p.x+'px';m.element.style.top=p.y+'px';
+        }
+        extent(graphLayout);drawGraphEdges();
+      }
       else{camera={x:g.camera.x+dx,y:g.camera.y+dy};applyCamera();}
     });
     window.addEventListener('pointerup',finish);window.addEventListener('pointercancel',finish);canvas.addEventListener('lostpointercapture',finish);

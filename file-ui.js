@@ -142,6 +142,7 @@
       await saveFinished;
       for(const dialog of [$('#small-dialog'),$('#ai-dialog')].filter(Boolean))if(dialog.open){notify('Finish the current dialog to review incoming file changes.');await new Promise(resolve=>{const closed=()=>{if(dialog.open)return;dialog.removeEventListener('close',closed);resolve();};dialog.addEventListener('close',closed);});}
       await saveFinished;
+      if($('#editor').open&&!Workbench.commit())throw Error('Apply or revert the split source before opening another file.');
       if($('#editor').open&&['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName))document.activeElement.blur();
       locations=new WeakMap();busyOpen=true;updateFiles();try{return await openBatch(inputs,options);}finally{busyOpen=false;updateFiles();}
     }).catch(e=>{fileError('Opening files',e);notify('Open failed: '+e.message);});return openQueue;
@@ -213,6 +214,7 @@
   async function save(as=false){
     fileMenu.open=false;if(busySave||busyOpen)return;
     if($('#ai-dialog')?.open){notify('Close the AI generator before saving a file.');return;}
+    if($('#editor').open&&!Workbench.commit())return;
     if($('#small-dialog').open&&!$('#json-edit')){notify('Finish the current dialog before saving the file.');return;}
     // Apply an open source editor before capturing a document for disk saving.
     if($('#small-dialog').open&&$('#json-edit')){$('#json-apply').click();if($('#small-dialog').open)return;}

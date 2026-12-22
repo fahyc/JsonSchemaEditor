@@ -7,7 +7,7 @@
     if(/(?:\.schema(?:v\d+)?\.json|^schema\.json)$/i.test(name))return 'schema';
     if(value&&typeof value==='object'&&!Array.isArray(value)){
       if(typeof value.$schema==='string'&&/json-schema\.org\//i.test(value.$schema))return 'schema';
-      if(value.$defs||value.definitions||(value.properties&&value.type)||value.oneOf||value.anyOf)return 'ambiguous';
+      if(value.$defs||value.definitions||(value.properties&&value.type)||value.oneOf||value.anyOf||value.allOf||value.patternProperties||value.dependentSchemas)return 'ambiguous';
     }
     return 'json';
   }
@@ -16,7 +16,7 @@
       const exact=Object.keys(reg).filter(n=>n===value.$schema||reg[n]?.$id===value.$schema);if(exact.length)return exact;
     }
     return Object.keys(reg).filter(n=>{
-      const s=reg[n];if(!s||typeof s!=='object'||!['type','properties','oneOf','anyOf','$ref','const','enum'].some(k=>C.own(s,k)))return false;
+      const s=reg[n];if(!s||typeof s!=='object'||!['type','properties','oneOf','anyOf','allOf','patternProperties','dependentSchemas','$ref','const','enum'].some(k=>C.own(s,k)))return false;
       try{return !C.validate(reg,n,s,value).length;}catch{return false;}
     });
   }
@@ -33,14 +33,11 @@
     Object.defineProperty(parent,newKey,{value:parent[key],enumerable:true,writable:true,configurable:true});delete parent[key];
   }
   function schemaRefs(schema,visit){
-    if(!schema||typeof schema!=='object')return;if(typeof schema.$ref==='string')visit(schema);
-    for(const key of ['properties','$defs','definitions','dependentSchemas','patternProperties'])Object.values(schema[key]||{}).forEach(s=>schemaRefs(s,visit));
-    for(const key of ['oneOf','anyOf','allOf','prefixItems'])for(const s of schema[key]||[])schemaRefs(s,visit);
-    for(const key of ['items','additionalProperties','propertyNames','not','if','then','else','contains'])if(Array.isArray(schema[key]))schema[key].forEach(s=>schemaRefs(s,visit));else schemaRefs(schema[key],visit);
+    C.walk(schema,s=>{if(typeof s?.$ref==='string')visit(s);});
   }
   function renameSchema(reg,oldName,newName){
     if(oldName===newName)return;if(C.own(reg,newName))throw Error('A schema with that filename is already open.');
-    const updates=[];for(const [source,schema]of Object.entries(reg))schemaRefs(schema,s=>{try{const target=C.resolve(reg,source,s.$ref);if(target.doc===oldName)updates.push([s,(source===oldName?'':newName)+'#'+target.path]);}catch{}});
+    const updates=[];for(const [source,schema]of Object.entries(reg))schemaRefs(schema,s=>{try{const target=C.resolve(reg,source,s.$ref);if(target.doc===oldName)updates.push([s,(source===oldName?'':newName)+C.pointer(target.path)]);}catch{}});
     for(const [s,ref]of updates)s.$ref=ref;
     Object.defineProperty(reg,newName,{value:reg[oldName],enumerable:true,writable:true,configurable:true});delete reg[oldName];
   }

@@ -1,11 +1,8 @@
 /* Reversible edit plans, independent of the UI. */
 (function(root){
   const C=typeof module!=='undefined'?require('./core.js'):root.SchemaCore;
-  const maps=['properties','$defs','definitions','patternProperties'];
-  const lists=['oneOf','anyOf','allOf','prefixItems'];
-  const singles=['items','additionalProperties','propertyNames','if','then','else','not','contains'];
+  const {maps,lists,singles,walk}=C;
   const within=(p,base)=>p===base||p.startsWith(base+'/');
-  function walk(s,visit,p=''){visit(s,p);if(!s||typeof s!=='object')return;for(const k of maps)for(const [n,v]of Object.entries(s[k]||{}))walk(v,visit,p+'/'+k+'/'+C.esc(n));for(const k of lists)(s[k]||[]).forEach((v,i)=>walk(v,visit,p+'/'+k+'/'+i));for(const k of singles)if(s[k]!==undefined)walk(s[k],visit,p+'/'+k);}
   function boundary(p){if(!p)return '';const parts=p.split('/').slice(1);for(let i=parts.length-2;i>=0;i--){if(maps.includes(parts[i])||lists.includes(parts[i]))return '/'+parts.slice(0,i+2).join('/');}return p;}
   function planSchemaDelete(reg,doc,path){
     const removals=new Map(Object.keys(reg).map(k=>[k,new Set()]));removals.get(doc).add(boundary(path));
@@ -23,7 +20,7 @@
       return out;
     }
     for(const [d,s]of Object.entries(reg)){const value=rebuild(s,d,'','');if(value!==undefined)next[d]=value;}
-    for(const p of pending){try{const target=C.resolve(reg,p.doc,p.out.$ref),nextPath=locations.get(target.key);if(nextPath!==undefined&&nextPath!==target.path)p.out.$ref=(target.doc===p.doc?'':target.doc)+'#'+nextPath;}catch{}}
+    for(const p of pending){try{const target=C.resolve(reg,p.doc,p.out.$ref),nextPath=locations.get(target.key);if(nextPath!==undefined&&nextPath!==target.path)p.out.$ref=(target.doc===p.doc?'':target.doc)+C.pointer(nextPath);}catch{}}
     return {schemas:next,references:incoming.map(r=>({doc:r.doc,path:r.path})),removedPaths:[...removals].flatMap(([d,ps])=>[...ps].map(p=>({doc:d,path:p}))),containment:!path||path.startsWith('/$defs/')||path.startsWith('/definitions/')?0:1};
   }
   const isArrayField=f=>f?.type==='array'||(Array.isArray(f?.type)&&f.type.filter(t=>t!=='null').length===1&&f.type.includes('array'));
