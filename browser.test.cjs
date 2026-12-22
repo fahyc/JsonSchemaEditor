@@ -8,7 +8,7 @@ const path=require('node:path');
   await require('./test-fixtures.cjs').seed(page);
   await page.goto('file:///'+path.join(__dirname,'index.html').replace(/\\/g,'/'));
   await page.waitForSelector('.node');
-  assert.equal(await page.locator('#schema-list button').count(),3);
+  assert.equal(await page.locator('#schema-list .file-item').count(),3);
   assert.match(await page.locator('#counts').innerText(),/nodes/);
   await page.screenshot({path:path.join(__dirname,'preview.png')});
   // Canonical field edits and lossless schema preservation.

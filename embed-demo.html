@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Schema Dock host example</title>
+<style>body{margin:0;background:#10171b;color:#e8eef0;font:14px system-ui}nav{display:flex;align-items:center;gap:12px;padding:12px}button{padding:8px}#mount{height:75vh}pre{white-space:pre-wrap;padding:16px}#status{margin-left:auto}</style></head>
+<body><nav><strong>Example host application</strong><button id="start">New session</button><button id="save">Save</button><button id="cancel">Cancel</button><label><input type="checkbox" id="readonly">Read-only</label><button id="select">Select name</button><span id="status"></span></nav><div id="mount"></div><pre id="result">Save returns JSON to this host. No files are downloaded.</pre>
+<script src="embed-client.js"></script><script>
+'use strict';
+let client;
+const schemas={
+ 'Project.schema.json':{type:'object',properties:{name:{type:'string'},owner:{$ref:'Person.schema.json'}},required:['name'],additionalProperties:false},
+ 'Person.schema.json':{type:'object',properties:{name:{type:'string'},manager:{$ref:'#'}},additionalProperties:false}
+};
+const result=document.querySelector('#result'),status=document.querySelector('#status');
+function show(message){result.textContent=JSON.stringify(message,null,2);}
+function run(fn){Promise.resolve().then(fn).catch(error=>{status.textContent=error.message;});}
+async function start(){
+ if(client)client.dispose();
+ client=new SchemaDockEmbed(document.querySelector('#mount'),{url:'index.html'});
+ client.on('changed',m=>{status.textContent='Edited revision '+m.revision;});
+ client.on('validationChanged',m=>{show(m);});
+ client.on('selectionChanged',m=>{show(m);});
+ client.on('saveSchemas',m=>{show(m);status.textContent='Saved to host';client.dispose();});
+ client.on('cancel',m=>{show(m);status.textContent='Cancelled';client.dispose();});
+ await client.loadSchemas(schemas,'Project.schema.json',{readOnly:document.querySelector('#readonly').checked});
+ status.textContent='Session ready';
+}
+document.querySelector('#start').onclick=()=>run(start);
+document.querySelector('#save').onclick=()=>run(()=>client.save());
+document.querySelector('#cancel').onclick=()=>run(()=>client.cancel());
+document.querySelector('#readonly').onchange=e=>run(()=>client.setReadOnly(e.target.checked));
+document.querySelector('#select').onclick=()=>run(()=>client.selectProperty('Project.schema.json','/properties/name'));
+run(start);
+</script></body></html>

@@ -31,3 +31,11 @@
 #save-operation:not([hidden]){padding:12px 24px;background:#352d20;color:var(--gold);font-size:12px;overflow-wrap:anywhere}
 
 #save-operation:not([hidden]){display:flex;align-items:center;gap:12px;flex-wrap:wrap}#save-progress-label{flex:1;min-width:180px}#save-recovery{flex-shrink:0}
+
+/* Embedded sessions leave persistence and file management to their host. */
+.embedded #import-schema,.embedded #import-data,.embedded #open-json,.embedded #data-list,.embedded #json-list,.embedded #new-data,.embedded #new-json,.embedded #export,.embedded .node-promote,.embedded #editor-promote-root{display:none!important}
+.embedded .embed-toolbar{display:flex;align-items:center;gap:14px;width:100%}.embedded #embed-status{margin-left:auto;color:var(--muted)}
+.embedded:not(.embedded-ai) #ai-open{display:none!important}
+@media(max-width:700px){.embedded aside{width:160px}.embedded .embed-toolbar{gap:6px}.embedded .embed-toolbar strong{display:none}}
+
+.embedded-ai #data-list,.embedded-ai #json-list{display:block!important}

@@ -15,7 +15,7 @@
     const pos=ref.indexOf('#'), file=pos<0?ref:ref.slice(0,pos), fragment=pos<0?'':decodeURIComponent(ref.slice(pos+1));
     let target=doc;
     if(file) { target=Object.keys(reg).find(k=>k===file || reg[k].$id===file); if(!target) { let abs; try { abs=new URL(file,reg[doc]?.$id || 'https://local/'+doc).href; } catch {} target=Object.keys(reg).find(k=>reg[k].$id===abs || k===file.split('/').pop()); } }
-    if(!target || !reg[target]) throw Error('Missing schema: '+file);
+    if(!target || !own(reg,target)) throw Error('Missing schema: '+file);
     if(fragment && !fragment.startsWith('/')) throw Error('Unsupported reference anchor: '+ref);
     const schema=at(reg[target],fragment); if(schema===undefined) throw Error('Unresolved reference: '+ref);
     return {doc:target,path:fragment,schema,key:target+'#'+fragment};
@@ -55,9 +55,11 @@
       if(schema.minProperties!==undefined&&keys.length<schema.minProperties)add('At least '+schema.minProperties+' entries required');
       if(schema.maxProperties!==undefined&&keys.length>schema.maxProperties)add('At most '+schema.maxProperties+' entries allowed');
       keys.forEach(k=>{const p=path+'/'+esc(k);if(schema.propertyNames)errors.push(...check(schema.propertyNames,k,p));
-        if(own(schema.properties,k))errors.push(...check(schema.properties[k],value[k],p));
-        else if(schema.additionalProperties===false || (schema.additionalProperties===undefined && schema.type==='object')) errors.push({path:p,message:'Undeclared field is not allowed'});
-        else if(schema.additionalProperties && typeof schema.additionalProperties==='object')errors.push(...check(schema.additionalProperties,value[k],p));
+        let matched=false;
+        if(own(schema.properties,k)){matched=true;errors.push(...check(schema.properties[k],value[k],p));}
+        for(const [pattern,rule]of Object.entries(schema.patternProperties||{})){try{if(new RegExp(pattern,'u').test(k)){matched=true;errors.push(...check(rule,value[k],p));}}catch{add('Invalid patternProperties regular expression: '+pattern);}}
+        if(!matched){if(schema.additionalProperties===false)errors.push({path:p,message:'Undeclared field is not allowed'});
+          else if(schema.additionalProperties&&typeof schema.additionalProperties==='object')errors.push(...check(schema.additionalProperties,value[k],p));}
       });
     }
     for(const s of schema.allOf||[])errors.push(...check(s));

@@ -13,7 +13,7 @@ const GraphUI=(()=>{
     for(const n of nodes){const p=layout.positions.get(n.key),o=offsets[key(n)];if(p&&Number.isFinite(o?.x)&&Number.isFinite(o?.y)){p.x+=o.x;p.y+=o.y;}}
     extent(layout);
   }
-  function remember(){try{localStorage.setItem(storageKey(),JSON.stringify(offsets));}catch{notify('Node positions could not be remembered.');}}
+  function remember(){if(EMBED_MODE)return;try{localStorage.setItem(storageKey(),JSON.stringify(offsets));}catch{notify('Node positions could not be remembered.');}}
   function summary(value,depth=0){
     if(typeof value==='string')return value.length>1200?value.slice(0,1200)+'…':value;
     if(value===null||typeof value!=='object')return JSON.stringify(value);
@@ -52,7 +52,7 @@ const GraphUI=(()=>{
     canvas.classList.remove('is-panning','is-moving-node');g.element?.classList.remove('is-dragging');if(canvas.hasPointerCapture(event.pointerId))canvas.releasePointerCapture(event.pointerId);
   }
   function init(){
-    try{const v=JSON.parse(localStorage.getItem(storageKey())||'{}');if(v&&typeof v==='object'&&!Array.isArray(v))offsets=v;}catch{}
+    try{if(!EMBED_MODE){const v=JSON.parse(localStorage.getItem(storageKey())||'{}');if(v&&typeof v==='object'&&!Array.isArray(v))offsets=v;}}catch{}
     tooltip=document.createElement('div');tooltip.id='node-tooltip';tooltip.role='tooltip';tooltip.hidden=true;document.body.append(tooltip);
     tooltip.addEventListener('pointerenter',()=>clearTimeout(hideTimer));tooltip.addEventListener('pointerleave',hide);
     window.addEventListener('keydown',event=>{if(event.key==='Escape')hide();});window.addEventListener('resize',hide);
