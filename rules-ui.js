@@ -51,10 +51,10 @@ const RuleEditor=(()=>{
     const panes={
       General:()=>`<div class="tool-grid"><label class="field-label">Type<select data-rule="type"><option value="">Any</option>${Array.isArray(s.type)?'<option value="mixed">'+h(s.type.join(' | '))+'</option>':''}${options(['object','array','string','integer','number','boolean','null'])}</select></label>
         ${input('Reference · $ref','$ref')}${input('Constant · JSON','const','json')}${input('Enum · JSON array','enum','json')}</div>
-        <h3>Strings</h3><div class="tool-grid">${numbers(['minLength','maxLength'])}
+        <section data-types="string"><h3>Strings</h3><div class="tool-grid">${numbers(['minLength','maxLength'])}
         ${C.settings.formats?`<label class="field-label">Format<select data-rule="format"><option value="">None</option>${options([...new Set([...Object.keys(C.formats),...(s.format?[s.format]:[])])])}</select></label>`:''}</div>
         <div class="rule-box">${input('Pattern · JavaScript regex, Unicode mode','pattern')}<label class="field-label">Test strings · one per line<textarea id="pattern-tests" rows="3" placeholder="Enter examples"></textarea></label><div id="pattern-results" aria-live="polite"></div></div>
-        <h3>Numbers</h3><div class="tool-grid">${numbers(['minimum','maximum','exclusiveMinimum','exclusiveMaximum','multipleOf'])}</div>`,
+        </section><section data-types="integer number"><h3>Numbers</h3><div class="tool-grid">${numbers(['minimum','maximum','exclusiveMinimum','exclusiveMaximum','multipleOf'])}</div></section>`,
       Object:()=>`<div class="tool-grid">${numbers(['minProperties','maxProperties'])}</div>
         ${map('properties','Field name')}<div class="rule-box"><b>Required when present · dependentRequired</b>
         ${Object.entries(s.dependentRequired||{}).flatMap(([name,keys])=>keys.map(k=>`<div class="branch-row"><span>${h(name)} → ${h(k)}</span><button data-trigger="${h(name)}" data-key="${h(k)}">×</button></div>`)).join('')}
@@ -64,9 +64,9 @@ const RuleEditor=(()=>{
         <div class="rule-box">${single('items')}${single('unevaluatedItems')}</div>${list('prefixItems')}
         <div class="rule-box">${single('contains')}<div class="tool-grid">${numbers(['minContains','maxContains'])}</div></div>`,
       Variants:()=>`<p class="hint">Exactly one, at least one, or every branch must match. Edit branches to define their fields or references.</p>
-        <div class="rule-box"><b>Add tagged variant · oneOf</b>${s.additionalProperties===false?'<p class="hint">Adding a tag moves object closure to unevaluatedProperties so common and variant fields can coexist.</p>':''}<div class="inline-actions"><input id="tag-name" value="kind" aria-label="Discriminator field"><input id="tag-value" placeholder="Tag value"><button id="tag-add">＋ Add variant</button></div></div>
+        <div data-types="object" class="rule-box"><b>Add tagged variant · oneOf</b>${s.additionalProperties===false?'<p class="hint">Adding a tag moves object closure to unevaluatedProperties so common and variant fields can coexist.</p>':''}<div class="inline-actions"><input id="tag-name" value="kind" aria-label="Discriminator field"><input id="tag-value" placeholder="Tag value"><button id="tag-add">＋ Add variant</button></div></div>
         ${list('oneOf')}${list('anyOf')}${list('allOf')}${single('not')}`,
-      Conditions:()=>`<div class="rule-box"><b>New condition</b><p class="hint">Adds an independent if / then rule under allOf. Open the branch to customize it or add an else rule.</p>
+      Conditions:()=>`<div data-types="object" class="rule-box"><b>New condition</b><p class="hint">Adds an independent if / then rule under allOf. Open the branch to customize it or add an else rule.</p>
         <div class="tool-grid"><input id="if-name" placeholder="Field name"><select id="if-op" aria-label="Condition">${options(['equals','is present','matches pattern'])}</select><input id="if-value" placeholder="Value or pattern"><input id="then-name" placeholder="Then require field"><input id="else-name" placeholder="Else require (optional)"><button id="condition-add">＋ Add condition</button></div></div>
         <div class="rule-box">${['if','then','else'].map(single).join(' ')}</div>${list('allOf')}`,
       Annotations:()=>`<div class="tool-grid">${input('Title','title')}${input('Default · JSON','default','json')}</div>
@@ -75,10 +75,19 @@ const RuleEditor=(()=>{
         <label class="field-label">Examples · JSON array<textarea data-rule="examples" data-kind="json" rows="4"></textarea></label>
         <div class="inline-actions">${flags(['deprecated','readOnly','writeOnly'])}</div>`
     };
+    function filterRules(){
+      const choice=$('[data-rule="type"]')?.value;
+      const type=choice===undefined||choice==='mixed'?s.type:choice;
+      const types=[].concat(type||[]);
+      $('.rule-tabs').hidden=typeof s==='boolean';
+      for(const el of $$('#rule-form [data-types]')){
+        el.hidden=types.length>0&&!el.dataset.types.split(' ').some(t=>types.includes(t));
+      }
+    }
     function draw(){
       ({path,tab}=current());s=C.at(reg[doc],path);
       openSmall('Visual rules',`<div id="rule-form"><div class="breadcrumb">${trail.map((t,i)=>`<button data-trail="${i}">${h(t.path.slice(trail[i-1]?.path.length||0)||doc)}</button>`).join(' / ')}</div>
-        <div class="rule-tabs">${Object.keys(panes).map(k=>`<button data-tab="${k}" ${typeof s==='boolean'?'disabled':''} class="${k===tab?'active':''}">${k}</button>`).join('')}</div>
+        <div class="rule-tabs">${Object.keys(panes).map(k=>`<button data-tab="${k}" ${k==="Object"||k==="Array"?'data-types="'+k.toLowerCase()+'"':""} ${typeof s==='boolean'?'disabled':''} class="${k===tab?'active':''}">${k}</button>`).join('')}</div>
         <div class="rule-content"><label class="toggle">Schema<select id="rule-mode"><option value="object">Use rules</option><option value="true">Allow any value</option><option value="false">Forbid all values</option></select></label>
         ${typeof s==='boolean'?'':panes[tab]()}</div><div class="modal-actions"><span class="error-text" id="rule-feedback" role="alert"></span><button id="rule-cancel">Cancel</button>${trail.length>1?'<button id="rule-back">Back</button>':''}<button id="rule-apply" class="primary">Apply all</button></div></div>`);
       $('#small-dialog').scrollTop=0;
@@ -97,6 +106,9 @@ const RuleEditor=(()=>{
         else el.value=v===undefined?'':el.dataset.kind==='json'?JSON.stringify(v):key==='type'&&Array.isArray(v)?'mixed':v;
         el.oninput=()=>{el.dataset.changed='true';};
       }
+      filterRules();
+      const typeSelector=$('[data-rule="type"]');
+      if(typeSelector)typeSelector.onchange=filterRules;
       if($('#pattern-tests')){
         const test=()=>{
           const output=$('#pattern-results');
